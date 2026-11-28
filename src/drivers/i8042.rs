@@ -76,6 +76,7 @@ fn wait_input_buffer_clear() {
     while get_status_register_flags().contains(StatusRegisterFlags::INPUT_BUFFER_FULL) {}
 }
 
+// TODO: core::hint::spin_loop() ??
 fn get_data() -> Option<u8> {
     // TODO: how big should the loop be??
     for _ in 0..500 {
