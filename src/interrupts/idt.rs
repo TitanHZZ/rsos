@@ -1,4 +1,4 @@
-use core::{marker::PhantomData, mem::size_of};
+use core::{marker::PhantomData, mem::size_of, arch::asm};
 use crate::interrupts::tss::TssStackNumber;
 use crate::memory::VirtualAddress;
 use bitflags::bitflags;
@@ -6,9 +6,11 @@ use spin::Mutex;
 
 const NUM_IRQS: usize = 256;
 
-// static IDT asserts
-const _: () = assert!(size_of::<InterruptDescriptor<IntFunc>>() == size_of::<InterruptDescriptor<IntFuncWithErr>>());
-const _: () = assert!(size_of::<InterruptDescriptorTableInner>() / size_of::<InterruptDescriptor<IntFunc>>() == NUM_IRQS);
+// TODO: assert InterruptDescriptor size
+
+// // static IDT asserts
+// const _: () = assert!(size_of::<InterruptDescriptor<IntFunc>>() == size_of::<InterruptDescriptor<IntFuncWithErr>>());
+// const _: () = assert!(size_of::<InterruptDescriptorTableInner>() / size_of::<InterruptDescriptor<IntFunc>>() == NUM_IRQS);
 
 #[repr(u8)]
 pub enum DplLevel {
@@ -75,27 +77,11 @@ pub struct InterruptArgs {
 pub type IntFunc        = extern "x86-interrupt" fn(args: InterruptArgs);
 pub type IntFuncWithErr = extern "x86-interrupt" fn(args: InterruptArgs, error_code: u64);
 
-pub trait InterruptFunc {
-    fn to_virt_addr(self) -> VirtualAddress;
-}
-
-impl InterruptFunc for IntFunc {
-    fn to_virt_addr(self) -> VirtualAddress {
-        self as VirtualAddress
-    }
-}
-
-impl InterruptFunc for IntFuncWithErr {
-    fn to_virt_addr(self) -> VirtualAddress {
-        self as VirtualAddress
-    }
-}
-
 // this represents en entry on the IDT
 // https://wiki.osdev.org/Interrupt_Descriptor_Table#Gate_Descriptor_2
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct InterruptDescriptor<F: InterruptFunc> {
+pub struct InterruptDescriptor {
     offset_1: u16,  // offset bits 0..15
     selector: u16,  // a code segment selector in GDT or LDT
     ist: u8,        // bits 0..2 holds Interrupt Stack Table offset, rest of bits zero.
@@ -103,11 +89,9 @@ pub struct InterruptDescriptor<F: InterruptFunc> {
     offset_2: u16,  // offset bits 16..31
     offset_3: u32,  // offset bits 32..63
     zero: u32,      // reserved
-
-    _func: PhantomData<F>,
 }
 
-impl<F: InterruptFunc> InterruptDescriptor<F> {
+impl InterruptDescriptor {
     /// Creates a new `InterruptDescriptor` with the following defaults:
     ///   - The fn offset is 0
     ///   - The code segment selector is 0x8. This is the first entry in the GDT after the null descriptor
@@ -119,20 +103,17 @@ impl<F: InterruptFunc> InterruptDescriptor<F> {
         InterruptDescriptor {
             offset_1: 0x0000,
             selector: 0x8, // just use the basic code segment in the GDT
-            ist: 0x00, // by default, always use the current (kernel) stack
-            type_attrs: GateType::InterruptGate as _,
-            offset_2: 0x0000,
-            offset_3: 0x0000,
-            zero: 0x00000000,
-
-            _func: PhantomData,
+            ist: 0x0, // by default, always use the current (kernel) stack
+            type_attrs: GateType::InterruptGate as u8,
+            offset_2: 0x0,
+            offset_3: 0x0,
+            zero: 0x0,
         }
     }
 
     #[allow(clippy::identity_op)]
     /// Sets the fn addr and the 'present' bit.
-    pub fn set_fn(&mut self, func: F) {
-        let addr = func.to_virt_addr();
+    pub fn set_fn(&mut self, addr: VirtualAddress) {
         self.offset_1 = (addr >> 00) as u16 & 0xFFFF;
         self.offset_2 = (addr >> 16) as u16 & 0xFFFF;
         self.offset_3 = (addr >> 32) as u32 & 0xFFFFFFFF;
@@ -157,154 +138,105 @@ impl<F: InterruptFunc> InterruptDescriptor<F> {
     }
 }
 
-#[repr(C)]
-struct InterruptDescriptorTableInner {
-    divide_error                : InterruptDescriptor<IntFunc>,
-    debug_exception             : InterruptDescriptor<IntFunc>,
-    non_maskable_interrupt      : InterruptDescriptor<IntFunc>,
-    breakpoint                  : InterruptDescriptor<IntFunc>,
-    overflow                    : InterruptDescriptor<IntFunc>,
-    bound_range_exceeded        : InterruptDescriptor<IntFunc>,
-    invalid_opcode              : InterruptDescriptor<IntFunc>,
-    device_not_available        : InterruptDescriptor<IntFunc>,
-    double_fault                : InterruptDescriptor<IntFuncWithErr>,
-    coprocessor_segment_overrun : InterruptDescriptor<IntFunc>,          // reserved
-    invalid_tss                 : InterruptDescriptor<IntFuncWithErr>,
-    segment_not_present         : InterruptDescriptor<IntFuncWithErr>,
-    stack_segment_fault         : InterruptDescriptor<IntFuncWithErr>,
-    general_protection          : InterruptDescriptor<IntFuncWithErr>,
-    page_fault                  : InterruptDescriptor<IntFuncWithErr>,
-    intel_reserved              : InterruptDescriptor<IntFunc>,          // reserved
-    x87_fp_error                : InterruptDescriptor<IntFunc>,
-    alignment_check             : InterruptDescriptor<IntFuncWithErr>,
-    machine_check               : InterruptDescriptor<IntFunc>,
-    simd_fp_exception           : InterruptDescriptor<IntFunc>,
-    virtualization_exception    : InterruptDescriptor<IntFunc>,
-    control_protection_exception: InterruptDescriptor<IntFuncWithErr>,
-    reserved_for_future_use     : [InterruptDescriptor<IntFunc>; 10],    // reserved
-    interrupt                   : [InterruptDescriptor<IntFunc>; 224],   // external interrupts (PIC/APIC)
-}
-
-impl InterruptDescriptorTableInner {
-    #[allow(rustdoc::private_intra_doc_links)]
-    /// Creates a new `InterruptDescriptorTable` where every entry is comes from [`InterruptDescriptor::new()`].
-    const fn new() -> Self {
-        InterruptDescriptorTableInner {
-            divide_error                : InterruptDescriptor::new(),
-            debug_exception             : InterruptDescriptor::new(),
-            non_maskable_interrupt      : InterruptDescriptor::new(),
-            breakpoint                  : InterruptDescriptor::new(),
-            overflow                    : InterruptDescriptor::new(),
-            bound_range_exceeded        : InterruptDescriptor::new(),
-            invalid_opcode              : InterruptDescriptor::new(),
-            device_not_available        : InterruptDescriptor::new(),
-            double_fault                : InterruptDescriptor::new(),
-            coprocessor_segment_overrun : InterruptDescriptor::new(),          // reserved
-            invalid_tss                 : InterruptDescriptor::new(),
-            segment_not_present         : InterruptDescriptor::new(),
-            stack_segment_fault         : InterruptDescriptor::new(),
-            general_protection          : InterruptDescriptor::new(),
-            page_fault                  : InterruptDescriptor::new(),
-            intel_reserved              : InterruptDescriptor::new(),          // reserved
-            x87_fp_error                : InterruptDescriptor::new(),
-            alignment_check             : InterruptDescriptor::new(),
-            machine_check               : InterruptDescriptor::new(),
-            simd_fp_exception           : InterruptDescriptor::new(),
-            virtualization_exception    : InterruptDescriptor::new(),
-            control_protection_exception: InterruptDescriptor::new(),
-            reserved_for_future_use     : [InterruptDescriptor::new(); 10],    // reserved
-            interrupt                   : [InterruptDescriptor::new(); 224],   // external interrupts (PIC/APIC)
-        }
-    }
-}
-
-pub struct InterruptDescriptorTable(Mutex<InterruptDescriptorTableInner>);
-
 pub enum IdtError {
     InvalidDescriptorType,
 }
 
 // TODO: document this
-pub enum InterruptDescriptorType<F: InterruptFunc> {
-    DivideError(F),
-    DebugException,
-    NonMaskableInterrupt,
-    Breakpoint,
-    Overflow,
-    BoundRangeExceeded,
-    InvalidOpcode,
-    DeviceNotAvailable,
-    DoubleFault,
-    // CoprocessorSegmentOverrun,   // reserved
-    InvalidTss,
-    SegmentNotPresent,
-    StackSegmentFault,
-    GeneralProtection,
-    PageFault,
-    // IntelReserved,               // reserved
-    X87FpError,
-    AlignmentCheck,
-    MachineCheck,
-    SimdFpException,
-    VirtualizationException,
-    ControlProtectionException,
-    // ReservedForFutureUse(u8),    // reserved
-    External(u8),
+pub enum InterruptDescriptorType {
+    DivideError(IntFunc),
+    DebugException(IntFunc),
+    NonMaskableInterrupt(IntFunc),
+    Breakpoint(IntFunc),
+    Overflow(IntFunc),
+    BoundRangeExceeded(IntFunc),
+    InvalidOpcode(IntFunc),
+    DeviceNotAvailable(IntFunc),
+    DoubleFault(IntFuncWithErr),
+    // CoprocessorSegmentOverrun(IntFunc),      // reserved
+    InvalidTss(IntFuncWithErr),
+    SegmentNotPresent(IntFuncWithErr),
+    StackSegmentFault(IntFuncWithErr),
+    GeneralProtection(IntFuncWithErr),
+    PageFault(IntFuncWithErr),
+    // IntelReserved(IntFunc),                  // reserved
+    X87FpError(IntFunc),
+    AlignmentCheck(IntFuncWithErr),
+    MachineCheck(IntFunc),
+    SimdFpException(IntFunc),
+    VirtualizationException(IntFunc),
+    ControlProtectionException(IntFuncWithErr),
+    // ReservedForFutureUse(u8, IntFunc),       // reserved
+    External(u8, IntFunc),
 }
 
-impl<F: InterruptFunc> InterruptDescriptorType<F> {
-    fn descriptor_index(&self) -> Result<u8, IdtError> {
-        match self {
-            Self::DivideError(_)               => Ok(0),
-            Self::DebugException               => Ok(1),
-            Self::NonMaskableInterrupt         => Ok(2),
-            Self::Breakpoint                   => Ok(3),
-            Self::Overflow                     => Ok(4),
-            Self::BoundRangeExceeded           => Ok(5),
-            Self::InvalidOpcode                => Ok(6),
-            Self::DeviceNotAvailable           => Ok(7),
-            Self::DoubleFault                  => Ok(8),
-            // Self::CoprocessorSegmentOverrun => Ok(9),    // reserved
-            Self::InvalidTss                   => Ok(10),
-            Self::SegmentNotPresent            => Ok(11),
-            Self::StackSegmentFault            => Ok(12),
-            Self::GeneralProtection            => Ok(13),
-            Self::PageFault                    => Ok(14),
-            // Self::IntelReserved             => Ok(15),   // reserved
-            Self::X87FpError                   => Ok(16),
-            Self::AlignmentCheck               => Ok(17),
-            Self::MachineCheck                 => Ok(18),
-            Self::SimdFpException              => Ok(19),
-            Self::VirtualizationException      => Ok(20),
-            Self::ControlProtectionException   => Ok(21),
-            // Self::ReservedForFutureUse(i)   => {         // reserved
-            //  if *i >= 10 {
-            //      return Err(IdtError::InvalidDescriptorType);
-            //  }
-            // 
-            //  Ok(22 + i)
-            // },
-            Self::External(i)             => {
-                if *i >= 224 {
+impl InterruptDescriptorType {
+    fn get_data(&self) -> Result<(usize, VirtualAddress), IdtError> {
+        match *self {
+            Self::DivideError(func)                  => Ok((0, func as VirtualAddress)),
+            Self::DebugException(func)               => Ok((1, func as VirtualAddress)),
+            Self::NonMaskableInterrupt(func)         => Ok((2, func as VirtualAddress)),
+            Self::Breakpoint(func)                   => Ok((3, func as VirtualAddress)),
+            Self::Overflow(func)                     => Ok((4, func as VirtualAddress)),
+            Self::BoundRangeExceeded(func)           => Ok((5, func as VirtualAddress)),
+            Self::InvalidOpcode(func)                => Ok((6, func as VirtualAddress)),
+            Self::DeviceNotAvailable(func)           => Ok((7, func as VirtualAddress)),
+            Self::DoubleFault(func)                  => Ok((8, func as VirtualAddress)),
+            // Self::CoprocessorSegmentOverrun(func) => // reserved
+            Self::InvalidTss(func)                   => Ok((10, func as VirtualAddress)),
+            Self::SegmentNotPresent(func)            => Ok((11, func as VirtualAddress)),
+            Self::StackSegmentFault(func)            => Ok((12, func as VirtualAddress)),
+            Self::GeneralProtection(func)            => Ok((13, func as VirtualAddress)),
+            Self::PageFault(func)                    => Ok((14, func as VirtualAddress)),
+            // Self::IntelReserved(func)             => // reserved
+            Self::X87FpError(func)                   => Ok((16, func as VirtualAddress)),
+            Self::AlignmentCheck(func)               => Ok((17, func as VirtualAddress)),
+            Self::MachineCheck(func)                 => Ok((18, func as VirtualAddress)),
+            Self::SimdFpException(func)              => Ok((19, func as VirtualAddress)),
+            Self::VirtualizationException(func)      => Ok((20, func as VirtualAddress)),
+            Self::ControlProtectionException(func)   => Ok((21, func as VirtualAddress)),
+              // Self::ReservedForFutureUse(i, _)    => // reserved
+            Self::External(i, func)                  => {
+                if i >= 224 {
                     return Err(IdtError::InvalidDescriptorType);
                 }
 
-                Ok(31 + i)
+                Ok((i as usize + 31, func as VirtualAddress))
             },
         }
     }
 }
 
-// IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler))
-// IDT.register(InterruptDescriptorType::External(11), ps2_port1_handler)
+// IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), ...)
+// IDT.register(InterruptDescriptorType::External(11, ps2_port1_handler), ...)
 
-// TODO: make error enum
 impl InterruptDescriptorTable {
-    pub fn register(&self, interrupt_descriptor_type: InterruptDescriptorType<impl InterruptFunc>, func: impl InterruptFunc) -> Result<(), IdtError> {
-        let descriptor_index = interrupt_descriptor_type.descriptor_index()?;
+    // TODO: disable interrupts before doing this and enable them afterwards
+    pub unsafe fn register(&self, interrupt_descriptor_type: InterruptDescriptorType, gate_type: GateType, dpl_level: DplLevel, ist: Option<TssStackNumber>) -> Result<(), IdtError> {
+        let (descriptor_index, func_addr) = interrupt_descriptor_type.get_data()?;
 
         let idt = &mut *self.0.lock();
+        let idt_entry = &mut idt[descriptor_index];
+        idt_entry.set_fn(func_addr);
+        idt_entry.set_gate_type(gate_type);
+        idt_entry.set_dpl_level(dpl_level);
+
+        if let Some(ist) = ist {
+            idt_entry.set_ist(ist);
+        }
+
         Ok(())
+    }
+
+    pub unsafe fn load(&self) {
+        let idtr = IdtR {
+            size: (size_of::<[InterruptDescriptor; NUM_IRQS]>() - 1) as u16,
+            addr: &*self.0.lock() as *const _ as VirtualAddress,
+        };
+
+        unsafe {
+            asm!("lidt [{}]", in(reg) &idtr, options(nostack, preserves_flags));
+        }
     }
 
     // TODO: new load mechanism
@@ -327,4 +259,6 @@ impl InterruptDescriptorTable {
     // }
 }
 
-pub static IDT: InterruptDescriptorTable = InterruptDescriptorTable(Mutex::new(InterruptDescriptorTableInner::new()));
+pub struct InterruptDescriptorTable(Mutex<[InterruptDescriptor; NUM_IRQS]>);
+
+pub static IDT: InterruptDescriptorTable = InterruptDescriptorTable(Mutex::new([InterruptDescriptor::new(); NUM_IRQS]));

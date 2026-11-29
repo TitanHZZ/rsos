@@ -2,8 +2,8 @@
 // https://wiki.osdev.org/Interrupts_Tutorial
 pub mod tss;
 pub mod gdt;
+pub mod idt;
 mod test;
-mod idt;
 
 use crate::io_port::IoPort;
 use core::arch::asm;

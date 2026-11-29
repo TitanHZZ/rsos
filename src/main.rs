@@ -19,7 +19,7 @@ extern crate alloc;
 use rsos::{drivers::i8042::i8042_init, interrupts::gdt::{NormalDescAccessByte, NormalDescAccessByteArgs, SegmentDescriptor, SegmentFlags}, kernel::KERNEL, log, serial_println};
 use rsos::interrupts::gdt::{SystemDescAccessByteArgs, SystemDescAccessByte, SystemDescAccessByteType, GDT};
 use rsos::{interrupts::{self, gdt::{Descriptor, NormalSegmentDescriptor, SystemSegmentDescriptor}}};
-use rsos::{interrupts::{InterruptArgs, InterruptDescriptorTable}};
+use rsos::interrupts::idt::{InterruptArgs, InterruptDescriptorType, GateType, DplLevel, IDT};
 use rsos::{interrupts::tss::{TSS, TSS_SIZE, TssStackNumber}};
 use core::{arch::asm, panic::PanicInfo};
 
@@ -87,10 +87,8 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
     let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
 
     // set up the IDT
-    let mut idt = InterruptDescriptorTable::new();
-    idt.breakpoint.set_fn(breakpoint_handler);
-    idt.double_fault.set_fn(double_fault_handler);
-    idt.double_fault.set_ist(TssStackNumber::TssStack1);
+    IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), GateType::InterruptGate, DplLevel::Ring0, None);
+    IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), GateType::InterruptGate, DplLevel::Ring0, Some(TssStackNumber::TssStack1));
 
     log!(ok, "{:?}", i8042_init());
 
@@ -99,7 +97,7 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
         gdt.load();
         TSS::load(tss_seg_sel);
         GDT::reload_seg_regs(code_seg_sel);
-        idt.load();
+        IDT.load();
         interrupts::enable_interrupts();
     }
 
