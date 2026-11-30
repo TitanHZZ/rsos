@@ -3,7 +3,6 @@
 pub mod tss;
 pub mod gdt;
 pub mod idt;
-mod test;
 
 use crate::io_port::IoPort;
 use core::arch::asm;
