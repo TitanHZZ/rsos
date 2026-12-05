@@ -3,6 +3,9 @@
 pub mod tss;
 pub mod gdt;
 pub mod idt;
+mod apic;
+
+// TODO: what about NMIs?: https://wiki.osdev.org/Non_Maskable_Interrupt
 
 use crate::io_port::IoPort;
 use core::arch::asm;

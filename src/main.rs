@@ -86,7 +86,7 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
     let code_seg_sel = gdt.new_descriptor(Descriptor::NormalDescriptor(code_seg)).unwrap();
     let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
 
-    log!(ok, "{:?}", i8042_init());
+    i8042_init().unwrap();
 
     interrupts::disable_pics();
     unsafe {

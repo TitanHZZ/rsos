@@ -1,5 +1,6 @@
 use core::arch::asm;
 
+// TODO: i think i need thread safe io port operations
 pub struct IoPort;
 
 impl IoPort {

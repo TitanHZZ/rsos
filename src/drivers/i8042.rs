@@ -1,6 +1,6 @@
 // https://wiki.osdev.org/I8042_PS/2_Controller
 
-use crate::{io_port::IoPort, log};
+use crate::{interrupts::idt::{IDT, InterruptArgs, InterruptDescriptorType}, io_port::IoPort, log, serial_println};
 use bitflags::bitflags;
 
 const DATA_PORT: u16 = 0x60;
@@ -54,6 +54,40 @@ impl I8042ControllerCommand {
             Self::WriteNextByteToSecondPort => 0xD4,
         }
     }
+
+    const fn returns_data(&self) -> bool {
+        match self {
+            Self::DisableFirstPort          => false,
+            Self::DisableSecondPort         => false,
+            Self::ReadConfigByte            => true,
+            Self::WriteConfigByte(_)        => false,
+            Self::TestController            => true,
+            Self::EnableSecondPort          => false,
+            Self::TestFirstPort             => true,
+            Self::TestSecondPort            => true,
+            Self::EnableFirstPort           => false,
+            Self::WriteNextByteToSecondPort => false,
+        }
+    }
+}
+
+// TODO: non exhaustive list
+enum I8042DeviceCommand {
+    Reset,
+}
+
+impl I8042DeviceCommand {
+    const fn cmd_byte(&self) -> u8 {
+        match self {
+            Self::Reset => 0xFF,
+        }
+    }
+
+    const fn returns_data(&self) -> bool {
+        match self {
+            Self::Reset => true,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -63,7 +97,7 @@ enum I8042Port {
 }
 
 // TODO: this should not be here
-// TODO: how big is the delay really?
+/// Wait for, generally, 1 to 4 microseconds.
 fn io_wait() {
     IoPort::write_u8(0x80, 0);
 }
@@ -79,7 +113,7 @@ fn wait_input_buffer_clear() {
 // TODO: core::hint::spin_loop() ??
 fn get_data() -> Option<u8> {
     // TODO: how big should the loop be??
-    for _ in 0..500 {
+    for _ in 0..1000 {
         // wait for data in the ouput buffer
         if get_status_register_flags().contains(StatusRegisterFlags::OUTPUT_BUFFER_FULL) {
             return Some(IoPort::read_u8(DATA_PORT));
@@ -105,21 +139,26 @@ fn send_controller_command(command: I8042ControllerCommand) -> Option<u8> {
         _ => ()
     }
 
-    // TODO: better solution to not create a delay on every call??
-    get_data()
+    if command.returns_data() {
+        return get_data();
+    }
+
+    None
 }
 
 // TODO: what about checking if a second port really is available??
-fn send_device_command(port: I8042Port,command: u8) -> Option<u8> {
+fn send_device_command(port: I8042Port,command: I8042DeviceCommand) -> Option<u8> {
     if port == I8042Port::Port2 {
         // tell the ps/2 controller that we want to talk to the second port
         send_controller_command(I8042ControllerCommand::WriteNextByteToSecondPort);
     }
 
-    send_data(command);
+    send_data(command.cmd_byte());
+    if command.returns_data() {
+        return get_data();
+    }
 
-    // TODO: better solution to not create a delay on every call??
-    get_data()
+    None
 }
 
 // TODO: what about PS/2 device detection instead of just assuming that they exist??
@@ -173,7 +212,7 @@ pub fn i8042_init() -> Result<(), I8042Error> {
             false => true
         };
 
-        (first_port_broken, is_dual && !second_port_broken)
+        (!first_port_broken, is_dual && !second_port_broken)
     };
 
     // --- enable devices --- //
@@ -182,13 +221,13 @@ pub fn i8042_init() -> Result<(), I8042Error> {
     // enable first port
     if has_first_port {
         send_controller_command(I8042ControllerCommand::EnableFirstPort);
-        new_controller_config_options |= 0b00000001; //  set bit 0 (for the first port)
+        new_controller_config_options |= 0b00000001; // set bit 0 (for the first port)
     }
 
     // enable second port
     if has_second_port {
         send_controller_command(I8042ControllerCommand::EnableSecondPort);
-        new_controller_config_options |= 0b00000010; //  set bit 1 (for the second port)
+        new_controller_config_options |= 0b00000010; // set bit 1 (for the second port)
     }
 
     // enable interrupts for the available ports
@@ -198,7 +237,7 @@ pub fn i8042_init() -> Result<(), I8042Error> {
     // --- reset devices --- //
     // TODO: i need to keep track of the available devices
     if has_first_port {
-        let data = send_device_command(I8042Port::Port1, 0xFF).ok_or(I8042Error::NoData)?;
+        let data = send_device_command(I8042Port::Port1, I8042DeviceCommand::Reset).ok_or(I8042Error::NoData)?;
         if data == 0xFA {
             if get_data().ok_or(I8042Error::NoData)? != 0xAA {
                 log!(warn, "Cannot use device on first PS/2 port")
@@ -210,12 +249,12 @@ pub fn i8042_init() -> Result<(), I8042Error> {
         } else {
             log!(warn, "Cannot use device on first PS/2 port")
         }
+
+        log!(ok, "device type port 1: {:?}", get_data());
     }
 
-    log!(ok, "{:?}", get_data());
-
     if has_second_port {
-        let data = send_device_command(I8042Port::Port2, 0xFF).ok_or(I8042Error::NoData)?;
+        let data = send_device_command(I8042Port::Port2, I8042DeviceCommand::Reset).ok_or(I8042Error::NoData)?;
         if data == 0xFA {
             if get_data().ok_or(I8042Error::NoData)? != 0xAA {
                 log!(warn, "Cannot use device on second PS/2 port")
@@ -227,9 +266,17 @@ pub fn i8042_init() -> Result<(), I8042Error> {
         } else {
             log!(warn, "Cannot use device on second PS/2 port")
         }
+
+        log!(ok, "device type port 2: {:?}", get_data());
     }
 
-    log!(ok, "{:?}", get_data());
+    // unsafe {
+    //     IDT.register(InterruptDescriptorType::External(1, keyboard_handler), None).unwrap();
+    // }
 
     Ok(())
 }
+
+// extern "x86-interrupt" fn keyboard_handler(args: InterruptArgs) {
+//     serial_println!("Got keyboard interrupt!");
+// }

@@ -6,6 +6,10 @@ use spin::Mutex;
 
 const NUM_IRQS: usize = 256;
 
+// TODO: for external IRQs:
+//       - how do i set an interrupt dispatcher (to properly send an EOI) / do i even have to do this??
+//       - do i have to unmask external interrupts in the APIC?? (i think so)
+
 #[repr(u8)]
 pub enum DplLevel {
     Ring0 = 0x00 << 5, // 0b0000_0000
@@ -116,8 +120,13 @@ impl InterruptDescriptor {
         self.type_attrs |= 0b1000_0000;
     }
 
-    /// Unsets the **present** bit.
-    fn unset_present(&mut self) {
+    /// Sets the fn addr to 0 and unsets the **present** bit.
+    fn unset_fn(&mut self) {
+        self.offset_1 = 0x0;
+        self.offset_2 = 0x0;
+        self.offset_3 = 0x0;
+
+        // unset the present flag
         self.type_attrs &= 0b0111_1111;
     }
 
@@ -140,6 +149,71 @@ impl InterruptDescriptor {
 #[derive(Debug)]
 pub enum IdtError {
     InvalidDescriptorType,
+}
+
+// TODO: document this
+pub enum InterruptSlot {
+    DivideError,
+    DebugException,
+    NonMaskableInterrupt,
+    Breakpoint,
+    Overflow,
+    BoundRangeExceeded,
+    InvalidOpcode,
+    DeviceNotAvailable,
+    DoubleFault,
+    // CoprocessorSegmentOverrun,      // reserved
+    InvalidTss,
+    SegmentNotPresent,
+    StackSegmentFault,
+    GeneralProtection,
+    PageFault,
+    // IntelReserved,                  // reserved
+    X87FpError,
+    AlignmentCheck,
+    MachineCheck,
+    SimdFpException,
+    VirtualizationException,
+    ControlProtectionException,
+    // ReservedForFutureUse(u8),       // reserved
+    External(u8),
+}
+
+impl InterruptSlot {
+    fn get_data(&self) -> Result<usize, IdtError> {
+        match self {
+            Self::DivideError                => Ok(0),
+            Self::DebugException             => Ok(1),
+            Self::NonMaskableInterrupt       => Ok(2),
+            Self::Breakpoint                 => Ok(3),
+            Self::Overflow                   => Ok(4),
+            Self::BoundRangeExceeded         => Ok(5),
+            Self::InvalidOpcode              => Ok(6),
+            Self::DeviceNotAvailable         => Ok(7),
+            Self::DoubleFault                => Ok(8),
+            // Self::CoprocessorSegmentOverrun,         // reserved
+            Self::InvalidTss                 => Ok(10),
+            Self::SegmentNotPresent          => Ok(11),
+            Self::StackSegmentFault          => Ok(12),
+            Self::GeneralProtection          => Ok(13),
+            Self::PageFault                  => Ok(14),
+            // Self::IntelReserved,                     // reserved
+            Self::X87FpError                 => Ok(16),
+            Self::AlignmentCheck             => Ok(17),
+            Self::MachineCheck               => Ok(18),
+            Self::SimdFpException            => Ok(19),
+            Self::VirtualizationException    => Ok(20),
+            Self::ControlProtectionException => Ok(21),
+            // Self::ReservedForFutureUse(u8),          // reserved
+            Self::External(i) => {
+                if *i >= 224 {
+                    return Err(IdtError::InvalidDescriptorType);
+                }
+
+                Ok(*i as usize + 32)
+            },
+        }
+    }
 }
 
 // TODO: document this
@@ -191,7 +265,7 @@ impl InterruptDescriptorType {
                 => Ok((7, func as VirtualAddress)),
             Self::DoubleFault(func)
                 => Ok((8, func as VirtualAddress)),
-            // Self::CoprocessorSegmentOverrun(func)    --> reserved
+            // Self::CoprocessorSegmentOverrun(func)    // reserved
             Self::InvalidTss(func)
                 => Ok((10, func as VirtualAddress)),
             Self::SegmentNotPresent(func)
@@ -202,7 +276,7 @@ impl InterruptDescriptorType {
                 => Ok((13, func as VirtualAddress)),
             Self::PageFault(func)
                 => Ok((14, func as VirtualAddress)),
-            // Self::IntelReserved(func)                --> reserved
+            // Self::IntelReserved(func)                // reserved
             Self::X87FpError(func)
                 => Ok((16, func as VirtualAddress)),
             Self::AlignmentCheck(func)
@@ -215,7 +289,7 @@ impl InterruptDescriptorType {
                 => Ok((20, func as VirtualAddress)),
             Self::ControlProtectionException(func)
                 => Ok((21, func as VirtualAddress)),
-            // Self::ReservedForFutureUse(i, func)      --> reserved
+            // Self::ReservedForFutureUse(i, func)      // reserved
             Self::External(i, func)
                 => {
                     if i >= 224 {
@@ -228,12 +302,14 @@ impl InterruptDescriptorType {
     }
 }
 
-// TODO: unregister??
+// TODO: write docs for all of this
 impl InterruptDescriptorTable {
     // TODO: disable interrupts before doing this and enable them afterwards
-    pub unsafe fn register_with_options(&self, interrupt_descriptor_type: InterruptDescriptorType,
-            gate_type: GateType, dpl_level: DplLevel, ist: Option<TssStackNumber>) -> Result<(), IdtError> {
-        let (descriptor_index, func_addr) = interrupt_descriptor_type.get_data()?;
+    // TODO: to check if interrupts are enabled: https://wiki.osdev.org/Inline_Assembly/Examples#Are_interrupts_enabled?
+    pub unsafe fn register_with_options(
+        &self, descriptor_type: InterruptDescriptorType, gate_type: GateType, dpl_level: DplLevel, ist: Option<TssStackNumber>,
+    ) -> Result<(), IdtError> {
+        let (descriptor_index, func_addr) = descriptor_type.get_data()?;
 
         let idt = &mut *self.0.lock();
         let idt_entry = &mut idt[descriptor_index];
@@ -248,18 +324,20 @@ impl InterruptDescriptorTable {
         Ok(())
     }
 
-    pub unsafe fn register(&self, interrupt_descriptor_type: InterruptDescriptorType, ist: Option<TssStackNumber>) -> Result<(), IdtError> {
+    pub unsafe fn register(&self, descriptor_type: InterruptDescriptorType, ist: Option<TssStackNumber>) -> Result<(), IdtError> {
         unsafe {
-            self.register_with_options(interrupt_descriptor_type, GateType::InterruptGate, DplLevel::Ring0, ist)
+            self.register_with_options(descriptor_type, GateType::InterruptGate, DplLevel::Ring0, ist)
         }
     }
 
-    // TODO: finish this
-    // pub unsafe fn unregister(&self) {
-    //     let (descriptor_index, func_addr) = interrupt_descriptor_type.get_data()?;
-    //     let idt = &mut *self.0.lock();
-    //     let idt_entry = &mut idt[descriptor_index];
-    // }
+    pub unsafe fn unregister(&self, slot: InterruptSlot) -> Result<(), IdtError> {
+        let descriptor_index = slot.get_data()?;
+        let idt = &mut *self.0.lock();
+        let idt_entry = &mut idt[descriptor_index];
+        idt_entry.unset_fn();
+
+        Ok(())
+    }
 
     // TODO: double check these docs
     // /// Loads `self` as the current IDT.

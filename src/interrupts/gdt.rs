@@ -73,7 +73,7 @@ impl NormalSegmentDescriptor {
         Box::new(Self::new_unboxed())
     }
 
-    fn new_unboxed() -> Self {
+    const fn new_unboxed() -> Self {
         NormalSegmentDescriptor {
             limit_0: 0,
             base_0: 0,
@@ -237,11 +237,11 @@ impl GDT {
                 }
 
                 let gdt_entry: u64 = n_desc.limit_0 as u64
-                    | (n_desc.base_0 as u64) << 16
-                    | (n_desc.base_1 as u64) << 32
-                    | (n_desc.access_byte as u64) << 40
+                    | (n_desc.base_0 as u64)            << 16
+                    | (n_desc.base_1 as u64)            << 32
+                    | (n_desc.access_byte as u64)       << 40
                     | (n_desc.limit_1_and_flags as u64) << 48
-                    | (n_desc.base_2 as u64) << 56;
+                    | (n_desc.base_2 as u64)            << 56;
 
                 let gdt_offset: usize = self.normal_desc_count as usize + self.system_desc_count as usize * 2;
                 debug_assert!(gdt_offset <= 6);
@@ -261,11 +261,11 @@ impl GDT {
                 }
 
                 let gdt_entry_lo = s_desc.normal_desc.limit_0 as u64
-                    | (s_desc.normal_desc.base_0 as u64) << 16
-                    | (s_desc.normal_desc.base_1 as u64) << 32
-                    | (s_desc.normal_desc.access_byte as u64) << 40
+                    | (s_desc.normal_desc.base_0 as u64)            << 16
+                    | (s_desc.normal_desc.base_1 as u64)            << 32
+                    | (s_desc.normal_desc.access_byte as u64)       << 40
                     | (s_desc.normal_desc.limit_1_and_flags as u64) << 48
-                    | (s_desc.normal_desc.base_2 as u64) << 56;
+                    | (s_desc.normal_desc.base_2 as u64)            << 56;
 
                 let gdt_entry_hi = s_desc.base_3 as u64 | (s_desc.reserved as u64) << 32;
 
