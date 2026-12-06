@@ -316,7 +316,7 @@ impl GDT {
                 "push {sel}",             // Push code segment to stack, 0x08 is a stand-in for your code segment
                 "lea {tmp}, [13f + rip]", // Load address of the label `13` into `reg`
                 "push {tmp}",             // Push this value to the stack
-                "retfq",                  // Perform a far return, RETFQ or LRETQ depending on syntax
+                "retfq",                  // Perform a far return
                 "13:",
                 // Reload data segment registers
                 "mov rax, 0", // 0x10 is a stand-in for your data segment

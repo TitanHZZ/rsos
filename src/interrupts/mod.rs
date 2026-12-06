@@ -7,7 +7,7 @@ mod apic;
 
 // TODO: what about NMIs?: https://wiki.osdev.org/Non_Maskable_Interrupt
 
-use crate::io_port::IoPort;
+use crate::{interrupts::gdt::{Descriptor, GDT}, io_port::IoPort};
 use core::arch::asm;
 
 const PIC1: u16            = 0x20; /* IO base address for master PIC */
@@ -37,4 +37,20 @@ pub fn disable_interrupts() {
 pub fn disable_pics() {
     IoPort::write_u8(PIC1_DATA, 0xFF);
     IoPort::write_u8(PIC2_DATA, 0xFF);
+}
+
+// TODO: document the interrupts initialization process
+pub fn init() {
+    // disable the legacy PICs
+    disable_pics();
+
+    // setup the IDT
+    // TODO: setup the spurious interrupt entry in the IDT
+
+    // load the GDT
+    // TODO: the GDT should probably be static
+    // the unwraps() *should* be fine as we know that the gdt as space left for these 2 descriptors
+    let mut gdt = GDT::new();
+    // let code_seg_sel = gdt.new_descriptor(Descriptor::NormalDescriptor(code_seg)).unwrap();
+    // let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
 }

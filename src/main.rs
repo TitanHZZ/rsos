@@ -90,16 +90,27 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
 
     interrupts::disable_pics();
     unsafe {
-        // set up the IDT
-        IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
-        IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), Some(TssStackNumber::TssStack1)).unwrap();
-
         gdt.load();
         TSS::load(tss_seg_sel);
         GDT::reload_seg_regs(code_seg_sel);
+
+        // set up the IDT
+        IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
+        IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), Some(TssStackNumber::TssStack1)).unwrap();
         IDT.load();
+
         interrupts::enable_interrupts();
     }
+
+    // TODO: build an interator over GTD descriptors??
+    // TODO: do i need a system where i can add and remove GTD descriptors??
+    // TODO: should the GDT just own the descriptors and the TSS? should the TSS be static??
+    // desired interrupts usage:
+    // 
+    // interrupts::init();
+    //
+    // let tss_desc = GDT.system_descriptor().unwrap();
+    // tss_desc.new_stack(TssStackNumber::TssStack1, 4, true).expect("Could not create new stack");
 
     // trigger a breakpoint interrupt
     unsafe {
