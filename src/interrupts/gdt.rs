@@ -2,17 +2,20 @@ extern crate alloc;
 
 // https://wiki.osdev.org/Global_Descriptor_Table
 // https://wiki.osdev.org/GDT_Tutorial
-use crate::memory::VirtualAddress;
+use crate::{log, memory::VirtualAddress};
 use bitflags::bitflags;
 use alloc::boxed::Box;
 use core::{arch::asm};
 use super::tss::TSS;
 
+// TODO: all of these flags need proper docs
+
 bitflags! {
     #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct NormalDescAccessByte: u8 {
         const ACCESSED        = 1 << 0;
-        const RW              = 1 << 1;
+        const RW              = 1 << 1; // for code segments this sets the segment as readable; for data segments, sets it as writable
         const DC              = 1 << 2; // Direction bit/Conforming bit
         const EXECUTABLE      = 1 << 3;
         const IS_CODE_OR_DATA = 1 << 4; // Descriptor type (code/data or system descriptor)
@@ -69,11 +72,7 @@ pub struct SystemSegmentDescriptor {
 
 impl NormalSegmentDescriptor {
     /// Creates a completly zeroed out `NormalSegmentDescriptor`.
-    pub fn new() -> Box<Self> {
-        Box::new(Self::new_unboxed())
-    }
-
-    const fn new_unboxed() -> Self {
+    pub fn new() -> Self {
         NormalSegmentDescriptor {
             limit_0: 0,
             base_0: 0,
@@ -83,16 +82,29 @@ impl NormalSegmentDescriptor {
             base_2: 0,
         }
     }
+
+    fn as_u64(&self) -> u64 {
+          (self.limit_0 as u64)           << 00
+        | (self.base_0 as u64)            << 16
+        | (self.base_1 as u64)            << 32
+        | (self.access_byte as u64)       << 40
+        | (self.limit_1_and_flags as u64) << 48
+        | (self.base_2 as u64)            << 56
+    }
 }
 
 impl SystemSegmentDescriptor {
     /// Creates a completly zeroed out `SystemSegmentDescriptor`.
-    pub fn new() -> Box<Self> {
-        Box::new(SystemSegmentDescriptor {
-            normal_desc: NormalSegmentDescriptor::new_unboxed(),
+    pub fn new() -> Self {
+        SystemSegmentDescriptor {
+            normal_desc: NormalSegmentDescriptor::new(),
             base_3: 0,
             reserved: 0,
-        })
+        }
+    }
+
+    fn as_lo_hi(&self) -> (u64, u64) {
+        (self.normal_desc.as_u64(), self.base_3 as u64 | ((self.reserved as u64) << 32))
     }
 }
 
@@ -119,15 +131,17 @@ impl SystemDescAccessByteArgs {
 
 pub trait SegmentDescriptor {
     type SegmentDescriptorArgs;
+    type BaseTyp;
 
     fn set_limit(&mut self, limit: u32);
-    fn set_base(&mut self, tss: Box<TSS>);
+    fn set_base(&mut self, base: Self::BaseTyp);
     fn set_access_byte(&mut self, args: Self::SegmentDescriptorArgs);
     fn set_flags(&mut self, flags: SegmentFlags);
 }
 
 impl SegmentDescriptor for NormalSegmentDescriptor {
     type SegmentDescriptorArgs = NormalDescAccessByteArgs;
+    type BaseTyp = VirtualAddress;
 
     fn set_limit(&mut self, limit: u32) {
         self.limit_0 = (limit & 0xFFFF) as u16;
@@ -135,9 +149,7 @@ impl SegmentDescriptor for NormalSegmentDescriptor {
     }
 
     #[allow(clippy::identity_op)]
-    fn set_base(&mut self, tss: Box<TSS>) {
-        // TODO: is leaking fine since we still have the addr and the descriptor now owns the data??
-        let base = Box::leak(tss) as *const TSS as VirtualAddress;
+    fn set_base(&mut self, base: Self::BaseTyp) {
         self.base_0 = ((base >> 00) & 0x0000_FFFF) as u16;
         self.base_1 = ((base >> 16) & 0x0000_00FF) as u8;
         self.base_2 = ((base >> 24) & 0x0000_00FF) as u8;
@@ -154,14 +166,16 @@ impl SegmentDescriptor for NormalSegmentDescriptor {
 
 impl SegmentDescriptor for SystemSegmentDescriptor {
     type SegmentDescriptorArgs = SystemDescAccessByteArgs;
+    type BaseTyp = Box<TSS>;
 
     fn set_limit(&mut self, limit: u32) {
         self.normal_desc.set_limit(limit);
     }
 
-    fn set_base(&mut self, tss: Box<TSS>) {
-        let base = &*tss as *const TSS as VirtualAddress;
-        self.normal_desc.set_base(tss);
+    fn set_base(&mut self, base: Self::BaseTyp) {
+        // TODO: is leaking fine since we still have the addr and the descriptor now owns the data??
+        let base = Box::leak(base) as *const TSS as VirtualAddress;
+        self.normal_desc.set_base(base);
         self.base_3 = ((base >> 32) & 0xFFFF_FFFF) as u32;
     }
 
@@ -176,8 +190,8 @@ impl SegmentDescriptor for SystemSegmentDescriptor {
 }
 
 pub enum Descriptor {
-    NormalDescriptor(Box<NormalSegmentDescriptor>),
-    SystemDescriptor(Box<SystemSegmentDescriptor>),
+    NormalDescriptor(NormalSegmentDescriptor),
+    SystemDescriptor(SystemSegmentDescriptor),
 }
 
 #[repr(C)]
@@ -225,56 +239,67 @@ impl GDT {
         })
     }
 
+    // TODO: should this just be done in *new()*?? it would also mean that i would not need the descriptor counters
+    // https://wiki.osdev.org/GDT_Tutorial#Flat_/_Long_Mode_Setup
+    pub unsafe fn init(&mut self) {
+        let base_normal_desc_access_byte_flags =
+            NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW;
+
+        let mut kcode_seg = NormalSegmentDescriptor::new();
+        kcode_seg.set_flags(SegmentFlags::LONG_MODE_CODE | SegmentFlags::GRANULARITY); // 4 KB granularity (legacy compatibility)
+        kcode_seg.set_access_byte(NormalDescAccessByteArgs::new(base_normal_desc_access_byte_flags | NormalDescAccessByte::EXECUTABLE));
+        kcode_seg.set_limit(0xFFFF_FFFF); // legacy base addr (ignored for 64 bit code execution in long mode)
+
+        let mut kdata_seg = NormalSegmentDescriptor::new();
+        kdata_seg.set_flags(SegmentFlags::GRANULARITY | SegmentFlags::DB); // TODO: DB?? what for?
+        kdata_seg.set_access_byte(NormalDescAccessByteArgs::new(base_normal_desc_access_byte_flags));
+        kdata_seg.set_limit(0xFFFF_FFFF);
+
+        let mut udata_seg = NormalSegmentDescriptor::new();
+        udata_seg.set_flags(SegmentFlags::GRANULARITY | SegmentFlags::DB);
+        udata_seg.set_access_byte(NormalDescAccessByteArgs::new(base_normal_desc_access_byte_flags | NormalDescAccessByte::DPL_LO | NormalDescAccessByte::DPL_HI));
+        udata_seg.set_limit(0xFFFF_FFFF);
+
+        let mut ucode_seg = NormalSegmentDescriptor::new();
+        ucode_seg.set_flags(SegmentFlags::LONG_MODE_CODE | SegmentFlags::GRANULARITY);
+        ucode_seg.set_access_byte(NormalDescAccessByteArgs::new(base_normal_desc_access_byte_flags | NormalDescAccessByte::EXECUTABLE | NormalDescAccessByte::DPL_LO | NormalDescAccessByte::DPL_HI));
+        ucode_seg.set_limit(0xFFFF_FFFF);
+    }
+
     /// Adds `desc` to the GDT and returs a SegmentSelector that points to the newly added descriptor.
     pub fn new_descriptor(&mut self, desc: Descriptor) -> Result<SegmentSelector, GdtError> {
         match desc {
             Descriptor::NormalDescriptor(n_desc) => {
-                let n_desc = Box::leak(n_desc);
-
                 // make sure that the max limit is not violated
                 if self.normal_desc_count >= 5 {
                     return Err(GdtError::NotEnoughGdtSpace);
                 }
 
-                let gdt_entry: u64 = n_desc.limit_0 as u64
-                    | (n_desc.base_0 as u64)            << 16
-                    | (n_desc.base_1 as u64)            << 32
-                    | (n_desc.access_byte as u64)       << 40
-                    | (n_desc.limit_1_and_flags as u64) << 48
-                    | (n_desc.base_2 as u64)            << 56;
-
+                let gdt_entry = n_desc.as_u64();
                 let gdt_offset: usize = self.normal_desc_count as usize + self.system_desc_count as usize * 2;
                 debug_assert!(gdt_offset <= 6);
 
                 self.normal_desc_count += 1;
                 self.descriptors[gdt_offset] = gdt_entry;
+                log!(ok, "normal descriptor: 0x{:016X}", gdt_entry);
                 Ok(SegmentSelector {
                     selector: (gdt_offset * 8) as u16,
                 })
             },
             Descriptor::SystemDescriptor(s_desc) => {
-                let s_desc = Box::leak(s_desc);
-
                 // make sure that the max limit id not violated
                 if self.system_desc_count >= 1 {
                     return Err(GdtError::NotEnoughGdtSpace);
                 }
 
-                let gdt_entry_lo = s_desc.normal_desc.limit_0 as u64
-                    | (s_desc.normal_desc.base_0 as u64)            << 16
-                    | (s_desc.normal_desc.base_1 as u64)            << 32
-                    | (s_desc.normal_desc.access_byte as u64)       << 40
-                    | (s_desc.normal_desc.limit_1_and_flags as u64) << 48
-                    | (s_desc.normal_desc.base_2 as u64)            << 56;
-
-                let gdt_entry_hi = s_desc.base_3 as u64 | (s_desc.reserved as u64) << 32;
-
+                let (gdt_entry_lo, gdt_entry_hi) = s_desc.as_lo_hi();
                 let gdt_offset: usize = self.normal_desc_count as usize + self.system_desc_count as usize * 2;
                 debug_assert!(gdt_offset <= 5);
 
                 self.system_desc_count += 1;
                 self.descriptors[gdt_offset] = gdt_entry_lo;
                 self.descriptors[gdt_offset + 1] = gdt_entry_hi;
+                log!(ok, "system descriptor: {:8X} {:8X}", gdt_entry_lo, gdt_entry_hi);
                 Ok(SegmentSelector {
                     selector: (gdt_offset * 8) as u16,
                 })
@@ -301,6 +326,8 @@ impl GDT {
         }
     }
 
+    // TODO: do i have to call this from outside of this module??
+    // TODO: this needs to be fixed to take into consideration all the new descriptors
     // TODO: should this be done right in *load()*? although i think the tss must be loaded first
     /// Reloads all segment registers: cs, ss, ds, es, fs and gs.
     /// 

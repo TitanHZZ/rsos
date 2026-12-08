@@ -5,6 +5,8 @@ pub mod gdt;
 pub mod idt;
 mod apic;
 
+mod gdt_test;
+
 // TODO: what about NMIs?: https://wiki.osdev.org/Non_Maskable_Interrupt
 
 use crate::{interrupts::gdt::{Descriptor, GDT}, io_port::IoPort};
@@ -40,12 +42,9 @@ pub fn disable_pics() {
 }
 
 // TODO: document the interrupts initialization process
-pub fn init() {
+pub unsafe fn init_for_core() {
     // disable the legacy PICs
     disable_pics();
-
-    // setup the IDT
-    // TODO: setup the spurious interrupt entry in the IDT
 
     // load the GDT
     // TODO: the GDT should probably be static
@@ -53,4 +52,7 @@ pub fn init() {
     let mut gdt = GDT::new();
     // let code_seg_sel = gdt.new_descriptor(Descriptor::NormalDescriptor(code_seg)).unwrap();
     // let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
+
+    // setup the IDT
+    // TODO: setup the spurious interrupt entry in the IDT
 }

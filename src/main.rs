@@ -68,9 +68,27 @@ fn panic(info: &PanicInfo) -> ! {
 pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
     unsafe { KERNEL.init(mb_boot_info_phy_addr) }
 
-    let mut code_seg = NormalSegmentDescriptor::new();
-    code_seg.set_flags(SegmentFlags::LONG_MODE_CODE);
-    code_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::EXECUTABLE | NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA));
+    // https://wiki.osdev.org/GDT_Tutorial#Flat_/_Long_Mode_Setup
+    // --- setup the GDT kernel segments --- /
+    let mut kcode_seg = NormalSegmentDescriptor::new();
+    kcode_seg.set_flags(SegmentFlags::LONG_MODE_CODE | SegmentFlags::GRANULARITY); // 4 KB granularity (legacy compatibility)
+    kcode_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::EXECUTABLE | NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW));
+    kcode_seg.set_limit(0xFFFFFFFF); // legacy base addr (ignored for 64 bit code execution in long mode)
+
+    let mut kdata_seg = NormalSegmentDescriptor::new();
+    kdata_seg.set_flags(SegmentFlags::GRANULARITY | SegmentFlags::DB); // TODO: DB?? what for?
+    kdata_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW));
+    kdata_seg.set_limit(0xFFFFFFFF);
+
+    let mut udata_seg = NormalSegmentDescriptor::new();
+    udata_seg.set_flags(SegmentFlags::GRANULARITY | SegmentFlags::DB);
+    udata_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW | NormalDescAccessByte::DPL_LO | NormalDescAccessByte::DPL_HI));
+    udata_seg.set_limit(0xFFFFFFFF);
+
+    let mut ucode_seg = NormalSegmentDescriptor::new();
+    ucode_seg.set_flags(SegmentFlags::LONG_MODE_CODE | SegmentFlags::GRANULARITY);
+    ucode_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::EXECUTABLE | NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW | NormalDescAccessByte::DPL_LO | NormalDescAccessByte::DPL_HI));
+    ucode_seg.set_limit(0xFFFFFFFF);
 
     let mut tss_seg = SystemSegmentDescriptor::new();
     tss_seg.set_access_byte(SystemDescAccessByteArgs::new(SystemDescAccessByte::PRESENT, SystemDescAccessByteType::TssAvailable64bit));
@@ -81,9 +99,11 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
     tss_seg.set_base(tss);
     tss_seg.set_limit(TSS_SIZE);
 
-    // the unwraps() *should* be fine as we know that the gdt as space left for these 2 descriptors
     let mut gdt = GDT::new();
-    let code_seg_sel = gdt.new_descriptor(Descriptor::NormalDescriptor(code_seg)).unwrap();
+    let kcode_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(kcode_seg)).unwrap();
+    let kdata_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(kdata_seg)).unwrap();
+    let udata_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(udata_seg)).unwrap();
+    let ucode_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(ucode_seg)).unwrap();
     let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
 
     i8042_init().unwrap();
@@ -92,7 +112,7 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
     unsafe {
         gdt.load();
         TSS::load(tss_seg_sel);
-        GDT::reload_seg_regs(code_seg_sel);
+        GDT::reload_seg_regs(kcode_seg);
 
         // set up the IDT
         IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
