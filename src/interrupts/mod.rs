@@ -5,12 +5,10 @@ pub mod gdt;
 pub mod idt;
 mod apic;
 
-mod gdt_test;
+use crate::{interrupts::{gdt::GDT, tss::TSS}, io_port::IoPort};
+use core::arch::asm;
 
 // TODO: what about NMIs?: https://wiki.osdev.org/Non_Maskable_Interrupt
-
-use crate::{interrupts::gdt::{Descriptor, GDT}, io_port::IoPort};
-use core::arch::asm;
 
 const PIC1: u16            = 0x20; /* IO base address for master PIC */
 const PIC2: u16            = 0xA0; /* IO base address for slave PIC */
@@ -22,13 +20,13 @@ const PIC2_DATA: u16       = PIC2 + 1;
 /// # Safety
 /// 
 /// The caller must ensure that both the **GDT** and **IDT** are correct, valid and loaded.
-pub unsafe fn enable_interrupts() {
+unsafe fn enable_interrupts() {
     unsafe {
         asm!("sti", options(nomem, nostack));
     }
 }
 
-pub fn disable_interrupts() {
+fn disable_interrupts() {
     unsafe {
         asm!("cli", options(nomem, nostack));
     }
@@ -36,7 +34,7 @@ pub fn disable_interrupts() {
 
 // https://wiki.osdev.org/8259_PIC#Disabling
 /// Disables the PICs (master and slave) by masking all of their interrupts.
-pub fn disable_pics() {
+fn disable_pics() {
     IoPort::write_u8(PIC1_DATA, 0xFF);
     IoPort::write_u8(PIC2_DATA, 0xFF);
 }
@@ -46,13 +44,25 @@ pub unsafe fn init_for_core() {
     // disable the legacy PICs
     disable_pics();
 
-    // load the GDT
-    // TODO: the GDT should probably be static
-    // the unwraps() *should* be fine as we know that the gdt as space left for these 2 descriptors
+    // create the TSS for the running core
+    // TODO: i have to save a reference to the TSS somewhere
+    let tss = TSS::new();
+
+    // create and initialize the GDT for the running core
+    // TODO: what about the unwrap??
+    // TODO: what do i do with the userspace segment selectors?? should be stored somewhere to be used when going to userspace
     let mut gdt = GDT::new();
-    // let code_seg_sel = gdt.new_descriptor(Descriptor::NormalDescriptor(code_seg)).unwrap();
-    // let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
+    let (kcode_sel, kdata_sel, udata_sel, ucode_sel, tss_sel) = unsafe { gdt.init(&tss).unwrap() };
+
+    // load the GDT and the TSS in the correct order
+    unsafe {
+        gdt.load();
+        TSS::load(tss_sel);
+        GDT::reload_selectors(kcode_sel, kdata_sel);
+    }
 
     // setup the IDT
     // TODO: setup the spurious interrupt entry in the IDT
+
+    unsafe { enable_interrupts() }
 }

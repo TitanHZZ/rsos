@@ -16,11 +16,11 @@
 
 extern crate alloc;
 
-use rsos::{drivers::i8042::i8042_init, interrupts::gdt::{NormalDescAccessByte, NormalDescAccessByteArgs, SegmentDescriptor, SegmentFlags}, kernel::KERNEL, log, serial_println};
+use rsos::{assert_called_once, drivers::i8042::i8042_init, interrupts::gdt::{NormalDescAccessByte, NormalDescAccessByteArgs, SegmentDescriptor, SegmentFlags}};
+use rsos::{interrupts::{self, gdt::{Descriptor, NormalSegDesc, SystemSegDesc}}, kernel::KERNEL, serial_println};
 use rsos::interrupts::gdt::{SystemDescAccessByteArgs, SystemDescAccessByte, SystemDescAccessByteType, GDT};
-use rsos::{interrupts::{self, gdt::{Descriptor, NormalSegmentDescriptor, SystemSegmentDescriptor}}};
 use rsos::interrupts::idt::{InterruptArgs, InterruptDescriptorType, IDT};
-use rsos::{interrupts::tss::{TSS, TSS_SIZE, TssStackNumber}};
+use rsos::{interrupts::tss::{TSS, TssStackNumber}};
 use core::{arch::asm, panic::PanicInfo};
 
 #[cfg(not(test))]
@@ -66,71 +66,23 @@ fn panic(info: &PanicInfo) -> ! {
 /// The caller must ensure that the function never gets called more than once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
+    assert_called_once!("Cannot call rsos::main() more than once");
     unsafe { KERNEL.init(mb_boot_info_phy_addr) }
 
-    // https://wiki.osdev.org/GDT_Tutorial#Flat_/_Long_Mode_Setup
-    // --- setup the GDT kernel segments --- /
-    let mut kcode_seg = NormalSegmentDescriptor::new();
-    kcode_seg.set_flags(SegmentFlags::LONG_MODE_CODE | SegmentFlags::GRANULARITY); // 4 KB granularity (legacy compatibility)
-    kcode_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::EXECUTABLE | NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW));
-    kcode_seg.set_limit(0xFFFFFFFF); // legacy base addr (ignored for 64 bit code execution in long mode)
-
-    let mut kdata_seg = NormalSegmentDescriptor::new();
-    kdata_seg.set_flags(SegmentFlags::GRANULARITY | SegmentFlags::DB); // TODO: DB?? what for?
-    kdata_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW));
-    kdata_seg.set_limit(0xFFFFFFFF);
-
-    let mut udata_seg = NormalSegmentDescriptor::new();
-    udata_seg.set_flags(SegmentFlags::GRANULARITY | SegmentFlags::DB);
-    udata_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW | NormalDescAccessByte::DPL_LO | NormalDescAccessByte::DPL_HI));
-    udata_seg.set_limit(0xFFFFFFFF);
-
-    let mut ucode_seg = NormalSegmentDescriptor::new();
-    ucode_seg.set_flags(SegmentFlags::LONG_MODE_CODE | SegmentFlags::GRANULARITY);
-    ucode_seg.set_access_byte(NormalDescAccessByteArgs::new(NormalDescAccessByte::EXECUTABLE | NormalDescAccessByte::PRESENT | NormalDescAccessByte::IS_CODE_OR_DATA | NormalDescAccessByte::RW | NormalDescAccessByte::DPL_LO | NormalDescAccessByte::DPL_HI));
-    ucode_seg.set_limit(0xFFFFFFFF);
-
-    let mut tss_seg = SystemSegmentDescriptor::new();
-    tss_seg.set_access_byte(SystemDescAccessByteArgs::new(SystemDescAccessByte::PRESENT, SystemDescAccessByteType::TssAvailable64bit));
-
-    let mut tss = TSS::new();
-    tss.new_stack(TssStackNumber::TssStack1, 4, true).expect("Could not create an interrupt stack");
-
-    tss_seg.set_base(tss);
-    tss_seg.set_limit(TSS_SIZE);
-
-    let mut gdt = GDT::new();
-    let kcode_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(kcode_seg)).unwrap();
-    let kdata_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(kdata_seg)).unwrap();
-    let udata_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(udata_seg)).unwrap();
-    let ucode_seg   = gdt.new_descriptor(Descriptor::NormalDescriptor(ucode_seg)).unwrap();
-    let tss_seg_sel = gdt.new_descriptor(Descriptor::SystemDescriptor(tss_seg)).unwrap();
-
-    i8042_init().unwrap();
-
-    interrupts::disable_pics();
     unsafe {
-        gdt.load();
-        TSS::load(tss_seg_sel);
-        GDT::reload_seg_regs(kcode_seg);
+        interrupts::init_for_core();
 
+        // setup an interrupt stack
+        // tss.new_stack(TssStackNumber::TssStack1, 4, true).expect("Could not create an interrupt stack");
+
+        // TODO: make this work AFTER initializing interrupts
         // set up the IDT
-        IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
-        IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), Some(TssStackNumber::TssStack1)).unwrap();
-        IDT.load();
-
-        interrupts::enable_interrupts();
+        // IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
+        // IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), Some(TssStackNumber::TssStack1)).unwrap();
+        // IDT.load();
     }
 
-    // TODO: build an interator over GTD descriptors??
-    // TODO: do i need a system where i can add and remove GTD descriptors??
-    // TODO: should the GDT just own the descriptors and the TSS? should the TSS be static??
-    // desired interrupts usage:
-    // 
-    // interrupts::init();
-    //
-    // let tss_desc = GDT.system_descriptor().unwrap();
-    // tss_desc.new_stack(TssStackNumber::TssStack1, 4, true).expect("Could not create new stack");
+    i8042_init().unwrap();
 
     // trigger a breakpoint interrupt
     unsafe {

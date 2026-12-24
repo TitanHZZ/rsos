@@ -29,7 +29,7 @@ pub struct TSS {
 }
 
 // the TSS always has a constant size
-pub const TSS_SIZE: u32 = 0x68;
+const TSS_SIZE: u32 = 0x68;
 
 #[derive(Clone, Copy)]
 pub enum TssStackNumber {
@@ -50,7 +50,7 @@ pub enum TssError {
 
 impl TSS {
     /// Creates a new, completly zeroed out, TSS struct.
-    pub fn new() -> Box<Self> {
+    pub(super) fn new() -> Box<Self> {
         Box::new(TSS {
             reserved_0: 0,
             rsp0: 0,
@@ -119,7 +119,7 @@ impl TSS {
     /// 
     /// The caller must ensure that `tss_sel` is valid and that the TSS and GDT are also valid.
     // https://wiki.osdev.org/Task_State_Segment#TSS_in_software_multitasking
-    pub unsafe fn load(tss_sel: SegmentSelector) {
+    pub(super) unsafe fn load(tss_sel: SegmentSelector) {
         unsafe {
             asm! (
                 "mov rax, {sel}",
@@ -127,5 +127,9 @@ impl TSS {
                 sel = in(reg) tss_sel.as_u16() as u64,
             )
         }
+    }
+
+    pub const fn size(&self) -> u32 {
+        TSS_SIZE
     }
 }
