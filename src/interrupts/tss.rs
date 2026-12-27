@@ -69,6 +69,7 @@ impl TSS {
     }
 
     // TODO: what about safety?? this could replace a stack being currently used!
+    // TODO: maybe stop interrupts before changing anything and starting them afterwards??
     /// Allocates a new stack on the heap to be used for interrupts with `page_count` pages and an optional guard page with some notes:
     /// - `page_count` needs to be at least 1 or `Err(TssError::PageCountIsZero)` will be returned.
     /// - the guard page is not part of the `page_count` meaning that if a page guard is used, the real page count allocated will be page_count + 1

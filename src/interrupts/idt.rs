@@ -1,14 +1,10 @@
-use crate::interrupts::tss::TssStackNumber;
+use crate::interrupts::{tss::TssStackNumber, with_interrupts_disabled};
 use core::{mem::size_of, arch::asm};
 use crate::memory::VirtualAddress;
 use bitflags::bitflags;
 use spin::Mutex;
 
 const NUM_IRQS: usize = 256;
-
-// TODO: for external IRQs:
-//       - how do i set an interrupt dispatcher (to properly send an EOI) / do i even have to do this??
-//       - do i have to unmask external interrupts in the APIC?? (i think so)
 
 #[repr(u8)]
 pub enum DplLevel {
@@ -56,7 +52,7 @@ bitflags! {
 
 #[repr(C, packed)]
 struct IdtR {
-    size: u16, // size of the IDT (minus 1)
+    size: u16,            // size of the IDT (minus 1)
     addr: VirtualAddress, // virtual addr of the IDT
 }
 
@@ -101,7 +97,7 @@ impl InterruptDescriptor {
         InterruptDescriptor {
             offset_1: 0x0000,
             selector: 0x8, // just use the basic code segment in the GDT
-            ist: 0x0, // by default, always use the current (kernel) stack
+            ist: 0x0,      // by default, always use the current (kernel) stack
             type_attrs: GateType::InterruptGate as u8,
             offset_2: 0x0,
             offset_3: 0x0,
@@ -151,31 +147,55 @@ pub enum IdtError {
     InvalidDescriptorType,
 }
 
-// TODO: document this
+/// Identifies a slot (vector) in the [`InterruptDescriptorTable`] without binding a handler.
+///
+/// Vectors `0..=21` map to architectural x86-64 exceptions (skipping reserved vectors `9` and `15`).
+/// [`External`](Self::External) maps `0..=223` to IDT vectors `32..=255`.
 pub enum InterruptSlot {
+    /// Vector 0 (`#DE`): Divide error.
     DivideError,
+    /// Vector 1 (`#DB`): Debug exception.
     DebugException,
+    /// Vector 2 (`NMI`): Non-maskable interrupt.
     NonMaskableInterrupt,
+    /// Vector 3 (`#BP`): Breakpoint.
     Breakpoint,
+    /// Vector 4 (`#OF`): Overflow.
     Overflow,
+    /// Vector 5 (`#BR`): Bound range exceeded.
     BoundRangeExceeded,
+    /// Vector 6 (`#UD`): Invalid opcode.
     InvalidOpcode,
+    /// Vector 7 (`#NM`): Device not available.
     DeviceNotAvailable,
+    /// Vector 8 (`#DF`): Double fault.
     DoubleFault,
-    // CoprocessorSegmentOverrun,      // reserved
+    // CoprocessorSegmentOverrun,                           // reserved
+    /// Vector 10 (`#TS`): Invalid TSS.
     InvalidTss,
+    /// Vector 11 (`#NP`): Segment not present.
     SegmentNotPresent,
+    /// Vector 12 (`#SS`): Stack-segment fault.
     StackSegmentFault,
+    /// Vector 13 (`#GP`): General protection fault.
     GeneralProtection,
+    /// Vector 14 (`#PF`): Page fault.
     PageFault,
-    // IntelReserved,                  // reserved
+    // IntelReserved,                                       // reserved
+    /// Vector 16 (`#MF`): x87 floating-point exception.
     X87FpError,
+    /// Vector 17 (`#AC`): Alignment check.
     AlignmentCheck,
+    /// Vector 18 (`#MC`): Machine check.
     MachineCheck,
+    /// Vector 19 (`#XM`/`#XF`): SIMD floating-point exception.
     SimdFpException,
+    /// Vector 20 (`#VE`): Virtualization exception.
     VirtualizationException,
+    /// Vector 21 (`#CP`): Control protection exception.
     ControlProtectionException,
-    // ReservedForFutureUse(u8),       // reserved
+    // ReservedForFutureUse(u8),                            // reserved
+    /// User-defined or APIC external interrupt (`0..=223`, mapped to vectors `32..=255`).
     External(u8),
 }
 
@@ -216,31 +236,55 @@ impl InterruptSlot {
     }
 }
 
-// TODO: document this
+/// Typed interrupt handler paired with its corresponding IDT vector.
+///
+/// Exceptions that push an error code use [`IntFuncWithErr`]; all other exceptions and
+/// [`External`](Self::External) interrupts use [`IntFunc`].
 pub enum InterruptDescriptorType {
+    /// Vector 0 (`#DE`): Divide error handler.
     DivideError(IntFunc),
+    /// Vector 1 (`#DB`): Debug exception handler.
     DebugException(IntFunc),
+    /// Vector 2 (`NMI`): Non-maskable interrupt handler.
     NonMaskableInterrupt(IntFunc),
+    /// Vector 3 (`#BP`): Breakpoint handler.
     Breakpoint(IntFunc),
+    /// Vector 4 (`#OF`): Overflow handler.
     Overflow(IntFunc),
+    /// Vector 5 (`#BR`): Bound range exceeded handler.
     BoundRangeExceeded(IntFunc),
+    /// Vector 6 (`#UD`): Invalid opcode handler.
     InvalidOpcode(IntFunc),
+    /// Vector 7 (`#NM`): Device not available handler.
     DeviceNotAvailable(IntFunc),
+    /// Vector 8 (`#DF`): Double fault handler.
     DoubleFault(IntFuncWithErr),
-    // CoprocessorSegmentOverrun(IntFunc),      // reserved
+    // CoprocessorSegmentOverrun(IntFunc),                  // reserved
+    /// Vector 10 (`#TS`): Invalid TSS handler.
     InvalidTss(IntFuncWithErr),
+    /// Vector 11 (`#NP`): Segment not present handler.
     SegmentNotPresent(IntFuncWithErr),
+    /// Vector 12 (`#SS`): Stack-segment fault handler.
     StackSegmentFault(IntFuncWithErr),
+    /// Vector 13 (`#GP`): General protection fault handler.
     GeneralProtection(IntFuncWithErr),
+    /// Vector 14 (`#PF`): Page fault handler.
     PageFault(IntFuncWithErr),
-    // IntelReserved(IntFunc),                  // reserved
+    // IntelReserved(IntFunc),                              // reserved
+    /// Vector 16 (`#MF`): x87 floating-point exception handler.
     X87FpError(IntFunc),
+    /// Vector 17 (`#AC`): Alignment check handler.
     AlignmentCheck(IntFuncWithErr),
+    /// Vector 18 (`#MC`): Machine check handler.
     MachineCheck(IntFunc),
+    /// Vector 19 (`#XM`/`#XF`): SIMD floating-point exception handler.
     SimdFpException(IntFunc),
+    /// Vector 20 (`#VE`): Virtualization exception handler.
     VirtualizationException(IntFunc),
+    /// Vector 21 (`#CP`): Control protection exception handler.
     ControlProtectionException(IntFuncWithErr),
-    // ReservedForFutureUse(u8, IntFunc),       // reserved
+    // ReservedForFutureUse(u8, IntFunc),                   // reserved
+    /// External interrupt handler (`0..=223`, mapped to IDT vectors `32..=255`).
     External(u8, IntFunc),
 }
 
@@ -302,61 +346,99 @@ impl InterruptDescriptorType {
     }
 }
 
-// TODO: write docs for all of this
+/// Thread-safe 256-entry x86-64 Interrupt Descriptor Table (IDT).
 impl InterruptDescriptorTable {
-    // TODO: disable interrupts before doing this and enable them afterwards
-    // TODO: to check if interrupts are enabled: https://wiki.osdev.org/Inline_Assembly/Examples#Are_interrupts_enabled?
+    /// Registers an interrupt handler with explicit gate type, privilege level, and optional IST stack.
+    ///
+    /// Updates the descriptor while interrupts are disabled on the current CPU and the table lock is held.
+    /// Note that passing `ist: None` leaves any previously configured IST value unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdtError::InvalidDescriptorType`] if an [`InterruptDescriptorType::External`] index
+    /// is greater than or equal to 224.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the handler matches the CPU's exception/interrupt ABI for that
+    /// vector, remains valid for the lifetime of the IDT, and that any chosen `ist` stack exists in
+    /// the active TSS.
     pub unsafe fn register_with_options(
         &self, descriptor_type: InterruptDescriptorType, gate_type: GateType, dpl_level: DplLevel, ist: Option<TssStackNumber>,
     ) -> Result<(), IdtError> {
         let (descriptor_index, func_addr) = descriptor_type.get_data()?;
 
-        let idt = &mut *self.0.lock();
-        let idt_entry = &mut idt[descriptor_index];
-        idt_entry.set_fn(func_addr);
-        idt_entry.set_gate_type(gate_type);
-        idt_entry.set_dpl_level(dpl_level);
+        with_interrupts_disabled(|| {
+            let idt = &mut *self.0.lock();
+            let idt_entry = &mut idt[descriptor_index];
+            idt_entry.set_fn(func_addr);
+            idt_entry.set_gate_type(gate_type);
+            idt_entry.set_dpl_level(dpl_level);
 
-        if let Some(ist) = ist {
-            idt_entry.set_ist(ist);
-        }
+            if let Some(ist) = ist {
+                idt_entry.set_ist(ist);
+            }
+        }, true);
 
         Ok(())
     }
 
+    /// Registers an interrupt handler using default options ([`GateType::InterruptGate`] and [`DplLevel::Ring0`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdtError::InvalidDescriptorType`] if an [`InterruptDescriptorType::External`] index
+    /// is greater than or equal to 224.
+    ///
+    /// # Safety
+    ///
+    /// Same safety requirements as [`register_with_options`](Self::register_with_options).
     pub unsafe fn register(&self, descriptor_type: InterruptDescriptorType, ist: Option<TssStackNumber>) -> Result<(), IdtError> {
         unsafe {
             self.register_with_options(descriptor_type, GateType::InterruptGate, DplLevel::Ring0, ist)
         }
     }
 
+    /// Clears the handler address and marks the descriptor at `slot` as not present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdtError::InvalidDescriptorType`] if [`InterruptSlot::External`] is greater than or
+    /// equal to 224.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that no CPU can trigger `slot` concurrently with or after unregistration
+    /// unless a fallback handler is in place.
     pub unsafe fn unregister(&self, slot: InterruptSlot) -> Result<(), IdtError> {
         let descriptor_index = slot.get_data()?;
-        let idt = &mut *self.0.lock();
-        let idt_entry = &mut idt[descriptor_index];
-        idt_entry.unset_fn();
+
+        with_interrupts_disabled(|| {
+            let idt = &mut *self.0.lock();
+            let idt_entry = &mut idt[descriptor_index];
+            idt_entry.unset_fn();
+        }, true);
 
         Ok(())
     }
 
-    // TODO: double check these docs
-    // /// Loads `self` as the current IDT.
-    // /// 
-    // /// This does not enable/disable interrupts.
-    // /// 
-    // /// # Safety
-    // /// 
-    // /// The caller must ensure that `self` is a valid IDT and interrupts **should** be
-    // /// disabled before loading the IDT and enabled again afterwards.  
-    pub unsafe fn load(&self) {
-        let idtr = IdtR {
-            size: (size_of::<[InterruptDescriptor; NUM_IRQS]>() - 1) as u16,
-            addr: &*self.0.lock() as *const _ as VirtualAddress,
-        };
+    /// Loads `self` as the current IDT via `lidt`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that all present descriptors are valid for the active GDT and TSS.
+    pub unsafe fn load(self: &'static Self) {
+        with_interrupts_disabled(|| {
+            let idt = &*self.0.lock();
+            let idtr = IdtR {
+                size: (size_of::<[InterruptDescriptor; NUM_IRQS]>() - 1) as u16,
+                addr: idt as *const _ as VirtualAddress,
+            };
 
-        unsafe {
-            asm!("lidt [{}]", in(reg) &idtr, options(nostack, preserves_flags));
-        }
+            unsafe {
+                asm!("lidt [{}]", in(reg) &idtr, options(nostack, preserves_flags));
+            }
+        }, true);
     }
 }
 

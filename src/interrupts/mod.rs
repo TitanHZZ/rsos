@@ -5,7 +5,7 @@ pub mod gdt;
 pub mod idt;
 mod apic;
 
-use crate::{interrupts::{gdt::GDT, tss::TSS}, io_port::IoPort};
+use crate::{interrupts::{gdt::GDT, idt::IDT, tss::TSS}, io_port::IoPort};
 use core::arch::asm;
 
 // TODO: what about NMIs?: https://wiki.osdev.org/Non_Maskable_Interrupt
@@ -32,6 +32,36 @@ fn disable_interrupts() {
     }
 }
 
+// https://wiki.osdev.org/Inline_Assembly/Examples#Are_interrupts_enabled?
+fn are_interrupts_enabled() -> bool {
+    let flags: u64;
+    unsafe {
+        asm!(
+            "pushfq",
+            "pop {}",
+            out(reg) flags,
+            options(nomem, preserves_flags),
+        );
+    }
+
+    (flags & (1 << 9)) != 0
+}
+
+// TODO: should this be unsafe ??
+// TODO: could i get problems with time of read and time of write race conditions?? use a lock??
+//       - should it also happen when using the enable/disable interrupts functions??
+fn with_interrupts_disabled<O>(f: O, preserve_initial_state: bool) where O: FnOnce() {
+    // disable interrupts
+    let reenable_interrupts = are_interrupts_enabled();
+    disable_interrupts();
+
+    f();
+
+    if reenable_interrupts || !preserve_initial_state {
+        unsafe { enable_interrupts() }
+    }
+}
+
 // https://wiki.osdev.org/8259_PIC#Disabling
 /// Disables the PICs (master and slave) by masking all of their interrupts.
 fn disable_pics() {
@@ -39,6 +69,11 @@ fn disable_pics() {
     IoPort::write_u8(PIC2_DATA, 0xFF);
 }
 
+// TODO: for external IRQs:
+//       - how do i set an interrupt dispatcher (to properly send an EOI) / do i even have to do this??
+//       - do i have to unmask external interrupts in the APIC?? (i think so)
+
+// TODO: setup the spurious interrupt entry in the IDT
 // TODO: document the interrupts initialization process
 pub unsafe fn init_for_core() {
     // disable the legacy PICs
@@ -54,15 +89,13 @@ pub unsafe fn init_for_core() {
     let mut gdt = GDT::new();
     let (kcode_sel, kdata_sel, udata_sel, ucode_sel, tss_sel) = unsafe { gdt.init(&tss).unwrap() };
 
-    // load the GDT and the TSS in the correct order
+    // load the GDT, the TSS and the IDT in the correct order
     unsafe {
         gdt.load();
         TSS::load(tss_sel);
         GDT::reload_selectors(kcode_sel, kdata_sel);
+        IDT.load();
     }
-
-    // setup the IDT
-    // TODO: setup the spurious interrupt entry in the IDT
 
     unsafe { enable_interrupts() }
 }

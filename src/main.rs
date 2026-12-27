@@ -72,14 +72,13 @@ pub unsafe extern "C" fn main(mb_boot_info_phy_addr: *const u8) -> ! {
     unsafe {
         interrupts::init_for_core();
 
-        // setup an interrupt stack
-        // tss.new_stack(TssStackNumber::TssStack1, 4, true).expect("Could not create an interrupt stack");
+        // TODO: fix this
+        // // setup an interrupt stack
+        // // tss.new_stack(TssStackNumber::TssStack1, 4, true).expect("Could not create an interrupt stack");
 
-        // TODO: make this work AFTER initializing interrupts
         // set up the IDT
-        // IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
-        // IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), Some(TssStackNumber::TssStack1)).unwrap();
-        // IDT.load();
+        IDT.register(InterruptDescriptorType::Breakpoint(breakpoint_handler), None).unwrap();
+        IDT.register(InterruptDescriptorType::DoubleFault(double_fault_handler), Some(TssStackNumber::TssStack1)).unwrap();
     }
 
     i8042_init().unwrap();
