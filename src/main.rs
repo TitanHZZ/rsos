@@ -16,11 +16,10 @@
 
 extern crate alloc;
 
-use rsos::{assert_called_once, drivers::i8042::i8042_init, interrupts::gdt::{NormalDescAccessByte, NormalDescAccessByteArgs, SegmentDescriptor, SegmentFlags}};
-use rsos::{interrupts::{self, gdt::{Descriptor, NormalSegDesc, SystemSegDesc}}, kernel::KERNEL, serial_println};
-use rsos::interrupts::gdt::{SystemDescAccessByteArgs, SystemDescAccessByte, SystemDescAccessByteType, GDT};
 use rsos::interrupts::idt::{InterruptArgs, InterruptDescriptorType, IDT};
-use rsos::{interrupts::tss::{TSS, TssStackNumber}};
+use rsos::{assert_called_once, drivers::i8042::i8042_init};
+use rsos::{interrupts, kernel::KERNEL, serial_println};
+use rsos::{interrupts::tss::TssStackNumber};
 use core::{arch::asm, panic::PanicInfo};
 
 #[cfg(not(test))]

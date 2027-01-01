@@ -81,6 +81,7 @@ pub unsafe fn init_for_core() {
 
     // create the TSS for the running core
     // TODO: i have to save a reference to the TSS somewhere
+    // TODO: how can i have the main kernel structure point at different things when running code on different cores??
     let tss = TSS::new();
 
     // create and initialize the GDT for the running core

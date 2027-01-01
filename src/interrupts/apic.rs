@@ -48,7 +48,7 @@ struct X2Apic;
 impl X2Apic {
     // https://wiki.osdev.org/APIC#Detection
     fn is_supported() -> bool {
-        let res = __cpuid(1);
+        let res = __cpuid(0x1);
         let has_apic = res.edx & CPUID_SUPPORTS_APIC != 0;
         let supports_x2apic = res.ecx & CPUID_SUPPORTS_X2APIC != 0;
 
